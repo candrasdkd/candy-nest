@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence, Variants } from 'framer-motion';
 import { Upload, FileText, ChevronDown, FolderOpen, Loader2, Filter, X, CheckCircle2, Download, User, AlertCircle, RefreshCw } from 'lucide-react';
 import { useDocuments, CATEGORY_INFO, DocCategory } from '../hooks/useDocuments';
-import { getFileTypeInfo } from '../utils/document';
+import { getFileTypeInfo, downloadDocumentFiles } from '../utils/document';
 import DocumentUploadModal from '../components/DocumentUploadModal';
 import DocumentDetailModal from '../components/DocumentDetailModal';
 
@@ -373,26 +373,8 @@ export default function Documents() {
                             e.stopPropagation();
                             setDownloadingId(doc.id);
                             const urls = doc.imageUrls || [doc.imageUrl!];
-                            const ftInfo = getFileTypeInfo(doc.fileType ?? 'image');
                             try {
-                              for (let i = 0; i < urls.length; i++) {
-                                try {
-                                  const response = await fetch(urls[i]);
-                                  const blob = await response.blob();
-                                  const blobUrl = window.URL.createObjectURL(blob);
-                                  const link = document.createElement('a');
-                                  link.href = blobUrl;
-                                  // Gunakan ekstensi yang sesuai dengan tipe file
-                                  const suffix = urls.length > 1 ? `_hal_${i + 1}` : '';
-                                  link.download = `${doc.name}${suffix}${ftInfo.ext}`;
-                                  document.body.appendChild(link);
-                                  link.click();
-                                  document.body.removeChild(link);
-                                  window.URL.revokeObjectURL(blobUrl);
-                                } catch (err) {
-                                  window.open(urls[i], '_blank');
-                                }
-                              }
+                              await downloadDocumentFiles(urls, doc.name, doc.fileType ?? 'image');
                             } finally {
                               setDownloadingId(null);
                             }
@@ -409,8 +391,8 @@ export default function Documents() {
                         </button>
                       )}
 
-                      {/* Multi-page indicator (hanya untuk gambar) */}
-                      {(!doc.fileType || doc.fileType === 'image') && safeUrls.length > 1 && (
+                      {/* Multi-page indicator (untuk gambar dan PDF) */}
+                      {(!doc.fileType || doc.fileType === 'image' || doc.fileType === 'pdf') && safeUrls.length > 1 && (
                         <div className="absolute bottom-3 right-3 bg-black/60 px-2.5 py-1 rounded-lg text-[10px] text-white font-bold border border-white/20 shadow-sm">
                           {safeUrls.length} hal
                         </div>

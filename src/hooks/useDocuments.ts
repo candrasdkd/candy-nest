@@ -5,8 +5,7 @@ import { storage, db } from '../firebase';
 import { useAuthStore } from '../store/useAuthStore';
 import { useDocumentsStore } from '../store/useDocumentsStore';
 import { FamilyDocument, DocCategory, OcrField } from '../types/document';
-import { compressImage, getFileType, validateDocFile, ALLOWED_IMAGE_MIME_TYPES, MAX_DOC_SIZE } from '../utils/document';
-import { jsPDF } from 'jspdf';
+import { compressImage, getFileType, validateDocFile, ALLOWED_IMAGE_MIME_TYPES, MAX_DOC_SIZE, exportImagesToPDF } from '../utils/document';
 import { format } from 'date-fns';
 import { CATEGORY_INFO } from '../constants/document';
 import { useConfirmStore } from '../store/useConfirmStore';
@@ -240,66 +239,13 @@ export function useDocuments() {
     setSelectedIds(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
   };
 
-  const getBase64Image = async (url: string): Promise<string> => {
-    const response = await fetch(url);
-    const blob = await response.blob();
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(reader.result as string);
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
-  };
-
   const handleExportPDF = async () => {
     if (selectedIds.length === 0) return;
     setIsExporting(true);
     try {
-      const doc = new jsPDF();
       const docsToExport = documents.filter(d => selectedIds.includes(d.id));
-      let pageAdded = false;
-
-      for (const item of docsToExport) {
-        const urls = item.imageUrls || [item.imageUrl!];
-        for (const imgUrl of urls) {
-          if (!imgUrl) continue;
-          try {
-            const dataUrl = await getBase64Image(imgUrl);
-            const imgProps = doc.getImageProperties(dataUrl);
-            const imgOrientation = imgProps.width > imgProps.height ? 'l' : 'p';
-            
-            if (!pageAdded) {
-              doc.deletePage(1);
-              doc.addPage(undefined, imgOrientation);
-            } else {
-              doc.addPage(undefined, imgOrientation);
-            }
-
-            const pdfWidth = doc.internal.pageSize.getWidth();
-            const pdfHeight = doc.internal.pageSize.getHeight();
-            const imgAspect = imgProps.width / imgProps.height;
-            const pdfAspect = pdfWidth / pdfHeight;
-
-            let finalWidth, finalHeight;
-            if (imgAspect > pdfAspect) {
-              finalWidth = pdfWidth - 20;
-              finalHeight = finalWidth / imgAspect;
-            } else {
-              finalHeight = pdfHeight - 20;
-              finalWidth = finalHeight * imgAspect;
-            }
-
-            doc.addImage(dataUrl, 'JPEG', (pdfWidth - finalWidth) / 2, (pdfHeight - finalHeight) / 2, finalWidth, finalHeight);
-            pageAdded = true;
-          } catch (e) {
-            console.error('Gagal memuat gambar:', imgUrl, e);
-          }
-        }
-      }
-
-      if (!pageAdded) throw new Error('Tidak ada gambar yang berhasil dimuat.');
-
-      doc.save(`CandyNest_Export_${format(new Date(), 'yyyyMMdd_HHmm')}.pdf`);
+      const allUrls = docsToExport.flatMap(item => item.imageUrls || (item.imageUrl ? [item.imageUrl] : []));
+      await exportImagesToPDF(allUrls, `CandyNest_Export_${format(new Date(), 'yyyyMMdd_HHmm')}.pdf`);
       setSelectedIds([]);
       setIsSelectMode(false);
     } catch (err: any) {

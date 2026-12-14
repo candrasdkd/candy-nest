@@ -5,7 +5,7 @@ import { format } from 'date-fns';
 import { id } from 'date-fns/locale';
 import { FamilyDocument, CATEGORY_INFO } from '../hooks/useDocuments';
 import { useConfirmStore } from '../store/useConfirmStore';
-import { getFileTypeInfo } from '../utils/document';
+import { getFileTypeInfo, downloadDocumentFiles, DownloadFormat, CompressionLevel } from '../utils/document';
 
 interface DetailModalProps {
   doc: FamilyDocument;
@@ -47,6 +47,11 @@ export default function DocumentDetailModal({ doc, onClose, onDelete, onUpdate }
   const hasDisplayFields = displayFields && displayFields.length > 0;
   
   const [isDownloading, setIsDownloading] = useState(false);
+  const [showDownloadOptions, setShowDownloadOptions] = useState(false);
+  const [downloadFormat, setDownloadFormat] = useState<DownloadFormat>(
+    (doc.imageUrls?.length || 1) > 1 ? 'pdf' : 'jpg'
+  );
+  const [compressionLevel, setCompressionLevel] = useState<CompressionLevel>('none');
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [activeImg, setActiveImg] = useState(0);
   const [fullscreenImg, setFullscreenImg] = useState<string | null>(null);
@@ -56,6 +61,8 @@ export default function DocumentDetailModal({ doc, onClose, onDelete, onUpdate }
     const handleKeyDown = (e: KeyboardEvent) => {
       if (fullscreenImg) {
         if (e.key === 'Escape') setFullscreenImg(null);
+      } else if (showDownloadOptions) {
+        if (e.key === 'Escape' && !isDownloading) setShowDownloadOptions(false);
       } else {
         if (e.key === 'Escape') {
           onClose();
@@ -68,7 +75,7 @@ export default function DocumentDetailModal({ doc, onClose, onDelete, onUpdate }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [fullscreenImg, activeImg, doc.imageUrls?.length, onClose]);
+  }, [fullscreenImg, showDownloadOptions, isDownloading, activeImg, doc.imageUrls?.length, onClose]);
 
   const scrollToIndex = (index: number) => {
     if (!scrollRef.current) return;
@@ -109,30 +116,33 @@ export default function DocumentDetailModal({ doc, onClose, onDelete, onUpdate }
 
 
 
-  const handleDownload = async () => {
+  const isImageDoc = !doc.fileType || doc.fileType === 'image';
+  const totalPages = (doc.imageUrls || [doc.imageUrl!]).filter(Boolean).length;
+
+  const executeDownload = async (format?: DownloadFormat, compression: CompressionLevel = 'none') => {
     if (isDownloading) return;
     setIsDownloading(true);
-    const ftInfo = getFileTypeInfo(doc.fileType ?? 'image');
     try {
       const urls = doc.imageUrls || [doc.imageUrl!];
-      for (let i = 0; i < urls.length; i++) {
-        const response = await fetch(urls[i]);
-        const blob = await response.blob();
-        const blobUrl = window.URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = blobUrl;
-        const suffix = urls.length > 1 ? `_hal_${i + 1}` : '';
-        link.download = `${doc.name}${suffix}${ftInfo.ext}`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        window.URL.revokeObjectURL(blobUrl);
-      }
-    } catch (err) {
-      (doc.imageUrls || [doc.imageUrl!]).forEach(url => window.open(url, '_blank'));
+      await downloadDocumentFiles(
+        urls,
+        doc.name,
+        doc.fileType ?? 'image',
+        isImageDoc ? { format, compression } : undefined
+      );
+      setShowDownloadOptions(false);
     } finally {
       setIsDownloading(false);
     }
+  };
+
+  const handleDownload = async () => {
+    if (isDownloading) return;
+    if (isImageDoc) {
+      setShowDownloadOptions(true);
+      return;
+    }
+    await executeDownload();
   };
 
   const handleShareWA = () => {
@@ -289,25 +299,54 @@ export default function DocumentDetailModal({ doc, onClose, onDelete, onUpdate }
           ) : (
             <div className="max-w-lg mx-auto space-y-6">
               {/* File Preview */}
-              {doc.fileType === 'pdf' && (
-                <div className="space-y-3">
-                  <div className="rounded-3xl overflow-hidden border border-rose-100 bg-rose-50 aspect-[3/4] relative">
-                    <iframe
-                      src={`${(doc.imageUrls || [doc.imageUrl!])[0]}#toolbar=0`}
-                      className="w-full h-full"
-                      title={doc.name}
-                    />
-                    <a
-                      href={(doc.imageUrls || [doc.imageUrl!])[0]}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="absolute top-3 right-3 flex items-center gap-1.5 px-3 py-1.5 bg-white/90 backdrop-blur-sm border border-rose-100 rounded-xl text-[10px] font-bold text-rose-600 hover:bg-white transition-all shadow-sm"
-                    >
-                      <ExternalLink className="w-3 h-3" /> Buka PDF
-                    </a>
+              {doc.fileType === 'pdf' && (() => {
+                const pdfUrls = doc.imageUrls || [doc.imageUrl!];
+                const currentIdx = Math.min(activeImg, pdfUrls.length - 1);
+                const currentUrl = pdfUrls[currentIdx];
+                return (
+                  <div className="space-y-3">
+                    <div className="rounded-3xl overflow-hidden border border-rose-100 bg-rose-50 aspect-[3/4] relative">
+                      <iframe
+                        key={currentUrl}
+                        src={`${currentUrl}#toolbar=0`}
+                        className="w-full h-full"
+                        title={`${doc.name} - Halaman ${currentIdx + 1}`}
+                      />
+                      <a
+                        href={currentUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="absolute top-3 right-3 flex items-center gap-1.5 px-3 py-1.5 bg-white/90 backdrop-blur-sm border border-rose-100 rounded-xl text-[10px] font-bold text-rose-600 hover:bg-white transition-all shadow-sm"
+                      >
+                        <ExternalLink className="w-3 h-3" /> Buka PDF
+                      </a>
+                    </div>
+                    {pdfUrls.length > 1 && (
+                      <div className="flex items-center justify-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setActiveImg(Math.max(0, currentIdx - 1))}
+                          disabled={currentIdx === 0}
+                          className="w-8 h-8 rounded-full bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600 disabled:opacity-40 hover:bg-rose-100 transition-colors"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                        <span className="bg-rose-600 text-white text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-widest">
+                          Halaman {currentIdx + 1} / {pdfUrls.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveImg(Math.min(pdfUrls.length - 1, currentIdx + 1))}
+                          disabled={currentIdx === pdfUrls.length - 1}
+                          className="w-8 h-8 rounded-full bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600 disabled:opacity-40 hover:bg-rose-100 transition-colors"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {(doc.fileType === 'word' || doc.fileType === 'excel') && (() => {
                 const ftInfo = getFileTypeInfo(doc.fileType);
@@ -415,6 +454,138 @@ export default function DocumentDetailModal({ doc, onClose, onDelete, onUpdate }
           )}
         </div>
       </motion.div>
+
+      {/* Download Options Modal */}
+      <AnimatePresence>
+        {showDownloadOptions && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[190] bg-sage-950/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-6"
+            onClick={() => !isDownloading && setShowDownloadOptions(false)}
+          >
+            <motion.div
+              initial={{ y: 40, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 40, opacity: 0 }}
+              onClick={e => e.stopPropagation()}
+              className="w-full sm:max-w-md bg-white rounded-t-[2rem] sm:rounded-[2rem] p-6 shadow-2xl border border-sage-100 space-y-5"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="font-bold text-sage-900 text-base">Opsi Download</h4>
+                  <p className="text-xs text-sage-500 mt-0.5">
+                    Pilih format file dan tingkat kompresi
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isDownloading}
+                  onClick={() => setShowDownloadOptions(false)}
+                  className="w-9 h-9 rounded-full bg-sage-50 hover:bg-sage-100 flex items-center justify-center text-sage-500 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Format Selection */}
+              <div className="space-y-2">
+                <label className="text-[10px] font-bold text-sage-400 uppercase tracking-widest">
+                  Format File
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    { value: 'pdf', label: 'PDF', desc: totalPages > 1 ? `${totalPages} hal jadi 1` : '1 halaman' },
+                    { value: 'jpg', label: 'JPG', desc: totalPages > 1 ? `${totalPages} file` : 'Ukuran kecil' },
+                    { value: 'png', label: 'PNG', desc: totalPages > 1 ? `${totalPages} file` : 'Tajam / lossless' },
+                  ] as const).map(opt => {
+                    const active = downloadFormat === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={isDownloading}
+                        onClick={() => setDownloadFormat(opt.value)}
+                        className={`p-3 rounded-2xl border text-left transition-all ${
+                          active
+                            ? 'bg-sage-900 border-sage-900 text-white shadow-md'
+                            : 'bg-sage-50/60 border-sage-100 text-sage-700 hover:bg-sage-100/70'
+                        }`}
+                      >
+                        <p className="font-bold text-xs uppercase tracking-wider">{opt.label}</p>
+                        <p className={`text-[10px] mt-0.5 ${active ? 'text-sage-200' : 'text-sage-400'}`}>
+                          {opt.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Compression Level Selection */}
+              <div className="space-y-2">
+                <label className="text-[10px] font-bold text-sage-400 uppercase tracking-widest">
+                  Tingkat Kompresi
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {([
+                    { value: 'none', label: 'Tanpa Kompres', desc: 'Kualitas & ukuran asli' },
+                    { value: 'low', label: 'Low', desc: 'Kompresi ringan, tetap tajam' },
+                    { value: 'medium', label: 'Medium', desc: 'Ukuran & kualitas seimbang' },
+                    { value: 'high', label: 'High', desc: 'Ukuran file paling kecil' },
+                  ] as const).map(opt => {
+                    const active = compressionLevel === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={isDownloading}
+                        onClick={() => setCompressionLevel(opt.value)}
+                        className={`p-3 rounded-2xl border text-left transition-all ${
+                          active
+                            ? 'bg-sage-900 border-sage-900 text-white shadow-md'
+                            : 'bg-sage-50/60 border-sage-100 text-sage-700 hover:bg-sage-100/70'
+                        }`}
+                      >
+                        <p className="font-bold text-xs">{opt.label}</p>
+                        <p className={`text-[10px] mt-0.5 ${active ? 'text-sage-200' : 'text-sage-400'}`}>
+                          {opt.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+                {downloadFormat === 'png' && compressionLevel !== 'none' && (
+                  <p className="text-[11px] text-sage-500">
+                    Catatan: Kompresi PNG dilakukan melalui penyesuaian resolusi gambar.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={isDownloading}
+                  onClick={() => setShowDownloadOptions(false)}
+                  className="flex-1 py-3.5 rounded-2xl bg-sage-50 text-sage-600 font-bold text-xs uppercase tracking-widest hover:bg-sage-100 transition-colors"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={isDownloading}
+                  onClick={() => executeDownload(downloadFormat, compressionLevel)}
+                  className="flex-[2] py-3.5 rounded-2xl bg-sage-900 text-white font-bold text-xs uppercase tracking-widest hover:bg-sage-800 transition-colors flex items-center justify-center gap-2 shadow-lg shadow-sage-900/20 disabled:opacity-60"
+                >
+                  {isDownloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                  {isDownloading ? 'Memproses...' : 'Download'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Fullscreen Image Preview Modal */}
       <AnimatePresence>
